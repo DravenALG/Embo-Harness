@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+/tests/
+/pytest.ini
+.pytest_cache/
+.DS_Store
+.vscode
+outputs/
+/figures/
+/Embo_Harness.pdf

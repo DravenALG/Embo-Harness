@@ -1,0 +1,28 @@
+# Native Fast-RUA Python tools and calibrated RGB-D in RoboLab.
+benchmark: robolab
+model: fastrua
+# Auto: outputs/main_experiments/embo-harness/<description> for trajectory evaluation,
+# outputs/test_experiments/embo-harness/<description> for --smoke-test.
+# Override one run with --log-dir, or set RUN_DIR for a batch.
+log_dir: null
+reasoning_effort: none
+action_format: fastrua_native
+views: dual
+image_size: 640
+depth: true
+include_camera_pose: true
+max_turns: 60
+budget_s: 1800
+timeout: 900
+vlm:
+  checkpoint: Haodong082399/Fast-RUA-27B-RL
+  tensor_parallel_size: 4
+  port: 9100
+  gpu_memory_utilization: 0.65
+  max_model_len: 65536
+  startup_timeout: 1800
+sam3:
+  enabled: true
+  port: 9200
+  startup_timeout: 1200
+  timeout: 60

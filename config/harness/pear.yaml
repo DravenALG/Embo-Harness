@@ -1,0 +1,26 @@
+# Native PEAR protocol for the DROID robot in RoboLab.
+benchmark: robolab
+model: pear
+# Auto: outputs/main_experiments/embo-harness/<description> for trajectory evaluation,
+# outputs/test_experiments/embo-harness/<description> for --smoke-test.
+# Override one run with --log-dir, or set RUN_DIR for a batch.
+log_dir: null
+reasoning_effort: xhigh
+timeout: 5400
+codex_stream_idle_timeout: 600
+image_size: 640
+views: dual
+depth: false
+include_camera_pose: false
+action_format: pear_delta
+plan: false
+multiact: false
+async_inference: false
+vlm:
+  checkpoint: mit-han-lab/Qwen3.8-27B-PEAR
+  record_reasoning: true
+  tensor_parallel_size: 8
+  port: 9100
+  gpu_memory_utilization: 0.65
+  max_model_len: 260096
+  startup_timeout: 1800

@@ -1,0 +1,64 @@
+# ------Prompting------
+codex_prompt: src/agent/prompts/system_real_world.md
+include_note: false # Notice reminders distilled from failure cases.
+note_file: note.md # Bundled notice-reminder file.
+# Auto: outputs/main_experiments/embo-harness/<description> for trajectory evaluation,
+# outputs/test_experiments/embo-harness/<description> for --smoke-test.
+# Override one run with --log-dir, or set RUN_DIR for a batch.
+log_dir: null
+image_size: 640 # Visual resolution: maximum image side in pixels.
+views: dual # single = third-person, dual = third-person + wrist.
+depth: false # Include a 0–2 m grayscale depth image for each selected view.
+
+# ------Planning------
+# GPT: gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra
+# Claude: claude-fable-5-2
+# Qwen Code: qwen4-max (cloud), qwen3.8-27b or qwen4-35b-a3b (local)
+# Antigravity: gemini-4-neon (uses reasoning_effort), or gemini-4-neon-xhigh
+model: gpt-6.2-astra
+reasoning_effort: xhigh
+vlm: # Used only by the two local Qwen Code models.
+  record_reasoning: false # Save local Qwen reasoning text in each decision log row.
+  tensor_parallel_size: 8
+  port: 9100
+  gpu_memory_utilization: 0.65 # Fraction of each GPU available to vLLM.
+  max_model_len: 131072 # Shared context budget for image, text and output tokens.
+  startup_timeout: 1800 # Seconds to load the model.
+  # checkpoint: /path/to/model # Defaults to the official Qwen Hugging Face repository.
+timeout: 5400 # Action-generation timeout in seconds, including retries.
+codex_stream_idle_timeout: 600 # Model stream idle timeout (seconds).
+codex_max_retries: 30 # Model request/stream retries; 0 disables retries.
+codex_source: system # local: compiled Codex; system: Codex from PATH.
+codex_local_path: # Required only with codex_source: local; path to a compiled Codex binary.
+plan: false # true: explicit subgoal planning; false: implicit planning.
+
+# ------Action Execution------
+action_format: eef_absolute # eef_absolute, eef_delta, joint_absolute, joint_delta, eef_destination.
+eef_destination_translation_speed: 1.2 # EEF destination translation limit (m/s).
+eef_destination_rotation_speed: 6.0 # EEF destination rotation limit (rad/s).
+disable_ik: false # Joint-level bias: prompt-only IK/FK ban; joint formats only.
+adaptive_action_chunk: false # Adaptive chunking: model selects each target's duration.
+action_chunk_size: 8 # Fixed chunk length (control frames); ignored in adaptive mode.
+direct_action_chunk: false # Frame-wise action generation (trajectory-level bias).
+async_inference: false # Asynchronous execution: overlap inference and motion.
+async_tail_steps: 5 # Control frames reserved for inference overlap.
+include_async_prompt: true # Include guidance when asynchronous execution is enabled.
+
+# ------Tool Use------
+multiact: true # Short multi-action sequences in one tool call.
+vla:
+  enabled: false # Enable VLA selection or refinement.
+  # Flux-Action requires a client that supplies wrist, left and right exterior RGB.
+  policy: pi # pi (15 frames) or flux-action (32 frames).
+  # checkpoint: black-forest-labs/flux-3-action-droid # Required for Flux-Action. pi defaults to pi05_droid_jointpos.
+  port: 9000
+  startup_timeout: 1200 # Model loading and warmup timeout (seconds).
+  timeout: 60 # Prediction timeout (seconds); return control to the frontier model.
+# Requires vla.enabled; ordinary act/multiact retain their durations.
+vla_as_reference: false # VLA refinement via refine_act over the selected policy horizon.
+sam3:
+  enabled: false # Segment text-described objects in a selected RGB view.
+  # checkpoint: /path/to/sam3.pt # Defaults to the facebook/sam3 Hugging Face checkpoint.
+  port: 9200
+  startup_timeout: 1200 # Model loading and warmup timeout (seconds).
+  timeout: 60 # Segmentation query timeout (seconds).

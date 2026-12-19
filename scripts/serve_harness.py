@@ -18,13 +18,14 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+# ruff: noqa: E402 -- direct script invocation needs the repository root on sys.path
 from scripts.experiment_paths import experiment_dir
 from src.agent.client import (
     CodexClient, model_backend, validate_codex_stream_idle_timeout, validate_depth, validate_include_camera_pose,
     validate_reasoning_effort, validate_views,
 )
 from src.agent.claude import ClaudeClient
-from src.agent.embodiment import CAMERAS_BY_VIEW, DEFAULT_VIEWS
+from src.agent.embodiment import BENCHMARKS, DEFAULT_VIEWS, camera_names, prompt_path
 from src.agent.gemini import GeminiClient
 from src.agent.qwen import QwenClient
 from src.agent.executor import (
@@ -40,7 +41,7 @@ from src.evaluation.robolab_bench.harness_policy import HarnessPolicy
 from src.evaluation.robolab_bench.websocket_server import WebsocketPolicyServer
 
 
-def smoke_request(*, views: str = DEFAULT_VIEWS, depth: bool = False, include_camera_pose: bool = False,
+def smoke_request(*, benchmark="robolab", views: str = DEFAULT_VIEWS, depth: bool = False, include_camera_pose: bool = False,
                   enable_vla: bool = False, enable_sam3: bool = False,
                   vla_as_reference: bool = False, action_format: str = "eef_absolute", vla_policy: str = "pi") -> dict:
     """Synthetic observations for wiring validation, never benchmark scoring."""
@@ -70,11 +71,19 @@ def smoke_request(*, views: str = DEFAULT_VIEWS, depth: bool = False, include_ca
             "wrist_image": np.full((*hw, 3), [120, 100, 80], dtype=np.uint8),
         },
     }
+    if benchmark == "robodojo":
+        obs = request["observation"]
+        arm = {key: obs.pop(key) for key in ("position", "quaternion", "gripper")}
+        obs.pop("joint_positions")
+        for side in ("left", "right"):
+            obs[side] = dict(arm, joint_positions=np.zeros(6))
+        for new, old in zip(camera_names(benchmark, "dual"), camera_names("robolab", "triple")):
+            obs[new] = obs.pop(old)
     if include_camera_pose:
-        for name in CAMERAS_BY_VIEW[views]:
+        for name in camera_names(benchmark, views):
             request["observation"][name.removesuffix("_image") + "_pose"] = np.array([0.4, 0, 0.6, 0, 1, 0, 0])
     if depth:
-        for name in CAMERAS_BY_VIEW["triple" if flux else views]:
+        for name in camera_names(benchmark, "triple" if flux else views):
             height, width = request["observation"][name].shape[:2]
             ramp = np.linspace(0, 2.5, width, dtype=np.float32)
             request["observation"][name.removesuffix("_image") + "_depth"] = np.tile(ramp, (height, 1))
@@ -82,6 +91,8 @@ def smoke_request(*, views: str = DEFAULT_VIEWS, depth: bool = False, include_ca
         request["instruction"] += (
             " During execution, after observe(), call sam3(prompt='block', view='exterior_image') once. "
             "An empty segmentation result is valid for this synthetic image.")
+    if enable_sam3 and benchmark == "robodojo":
+        request["instruction"] = request["instruction"].replace("exterior_image", "head_image")
     if enable_vla:
         if vla_as_reference:
             request["instruction"] += (
@@ -102,7 +113,7 @@ def smoke_request(*, views: str = DEFAULT_VIEWS, depth: bool = False, include_ca
 
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--benchmark", choices=("robolab",), default=None)
+    parser.add_argument("--benchmark", choices=BENCHMARKS, default=None)
     parser.add_argument("--config", type=Path, default=ROOT / "config/harness/robolab.yaml")
     parser.add_argument("--log-dir", "--log_dir", type=Path,
                         help="Override YAML log_dir. Defaults to a new main experiment, or a test experiment "
@@ -174,6 +185,7 @@ def serve_pear(config, args, vlm_config, log_path):
     from src.agent.pear import PearClient
 
     client = PearClient(
+        benchmark=args.benchmark or config.get("benchmark", "robolab"),
         vlm_config=vlm_config, timeout=args.timeout if args.timeout is not None else config.get("timeout", 5400),
         idle_timeout=(args.codex_stream_idle_timeout if args.codex_stream_idle_timeout is not None
                       else config.get("codex_stream_idle_timeout", 600)),
@@ -186,12 +198,11 @@ def serve_pear(config, args, vlm_config, log_path):
         if not args.smoke_test:
             WebsocketPolicyServer(policy, host=args.host, port=args.port).serve_forever()
             return
-        state = {"arm": {"x": 50.0, "y": 0.0, "z": 20.0, "roll": 3.14, "pitch": 0.0, "yaw": 0.0},
-                 "gripper": {"width": 8.5}}
+        state = {part: dict.fromkeys(fields, 0.0) for part, fields in client.schema.items()}
         request = smoke_request()
         request.update(max_steps=1, instruction="Hold the current pose and keep the gripper open.",
-                       observation={"state": state, "over_shoulder": np.full((360, 640, 3), 90, dtype=np.uint8),
-                                    "wrist": np.full((360, 640, 3), 140, dtype=np.uint8)})
+                       observation={"state": state, **{k: np.full(client.image_shape, 90, dtype=np.uint8)
+                                                       for k in client.cameras}})
         action = policy.infer(request)["pear_action"]
         policy.infer({**request, "type": "end_episode", "reason": "time_limit", "decision_step": 1, "control_step": 1})
         print(json.dumps({"status": "ok", **policy.metadata, "pear_action": action, "benchmark_result": False,
@@ -224,6 +235,8 @@ def resolve_prompt_settings(args, config):
     path = ROOT / config["codex_prompt"] if "codex_prompt" in config else None
     enabled = args.include_eef_frame if args.include_eef_frame is not None else config.get("include_eef_frame", False)
     benchmark = args.benchmark or config.get("benchmark", "robolab")
+    if benchmark != "robolab":
+        path = prompt_path(benchmark, path)
     return path, validate_include_eef_frame(enabled, path=path, benchmark=benchmark)
 
 
@@ -234,13 +247,16 @@ def run_log_path(args, config, model, timestamp):
         name = args.config.stem
         if model and model != name:
             name = f"{name}_{model}"
+        benchmark = args.benchmark or config.get("benchmark", "robolab")
+        if benchmark != "robolab":
+            name = f"{benchmark}_{name}"
         log_dir = experiment_dir("test" if args.smoke_test else "main", f"{name}_{mode}", timestamp)
     return ROOT / log_dir / f"{timestamp}_{mode}.jsonl"
 
 
-def main() -> None:
+def main(argv=None, *, check_only=False):
     parser = build_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     config = yaml.safe_load(args.config.read_text())
     model = args.model or config.get("model")
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
@@ -252,6 +268,8 @@ def main() -> None:
             options = validate_fastrua_config(config, args)
         except (TypeError, ValueError, OSError) as error:
             parser.error(str(error))
+        if check_only:
+            return options.vlm, options.sam3
         serve_fastrua(args, options, log_path)
         return
     if model == "pear":
@@ -263,6 +281,8 @@ def main() -> None:
                 raise ValueError("VLM and harness must use different ports")
         except (TypeError, ValueError, OSError) as error:
             parser.error(str(error))
+        if check_only:
+            return vlm_config, None
         serve_pear(config, args, vlm_config, log_path)
         return
     try:
@@ -270,10 +290,9 @@ def main() -> None:
                                                else config.get("action_format", "eef_absolute"))
         disable_ik = validate_disable_ik(config.get("disable_ik", False), action_format=action_format)
         benchmark = args.benchmark or config.get("benchmark", "robolab")
-        if benchmark != "robolab":
-            parser.error("Only the RoboLab harness is supported")
         system_prompt, include_eef_frame = resolve_prompt_settings(args, config)
         views = validate_views(config.get("views", DEFAULT_VIEWS))
+        camera_names(benchmark, views)
         depth = validate_depth(config.get("depth", False))
         include_camera_pose = validate_include_camera_pose(config.get("include_camera_pose", False))
     except ValueError as error:
@@ -369,6 +388,8 @@ def main() -> None:
         sam3_config = SAM3Config.from_mapping(config.get("sam3", {}), enabled=args.enable_sam3,
                                               port=args.sam3_port, checkpoint=args.sam3_checkpoint)
         vla_config = VLAConfig(**vla_options)
+        if benchmark != "robolab" and (vla_config.enabled or vla_as_reference):
+            raise ValueError("DROID VLA policies require RoboLab or the real robot")
         if vla_config.enabled and vla_config.port == args.port:
             raise ValueError("VLA and harness must use different ports")
         vlm_config = VLMConfig(**vlm_options) if model in LOCAL_MODELS else None
@@ -379,6 +400,8 @@ def main() -> None:
             raise ValueError("SAM3 must use a different port from the harness, VLA and VLM")
     except (TypeError, ValueError) as error:
         parser.error(str(error))
+    if check_only:
+        return vlm_config, sam3_config if sam3_config.enabled else None
     vla = (VLAService(vla_config, root=ROOT, log_path=log_path.with_suffix(".vla.log"))
            if vla_config.enabled else None)
     sam3 = SAM3Service(sam3_config, root=ROOT, log_path=log_path.with_suffix(".sam3.log")) if sam3_config.enabled else None
@@ -436,7 +459,7 @@ def main() -> None:
         logging.info("VLA enabled: %s; policy: %s; reference mode: %s",
                      vla_config.enabled, vla_config.policy, llm.vla_as_reference)
         if args.smoke_test:
-            request = smoke_request(views=views, depth=depth, include_camera_pose=include_camera_pose,
+            request = smoke_request(benchmark=benchmark, views=views, depth=depth, include_camera_pose=include_camera_pose,
                                     enable_vla=vla_config.enabled, enable_sam3=sam3_config.enabled,
                                     vla_policy=vla_config.policy, vla_as_reference=llm.vla_as_reference,
                                     action_format=action_format)
@@ -449,7 +472,16 @@ def main() -> None:
                 joint_mode = policy.hybrid and final[0] == 1
                 if policy.hybrid:
                     final = final[1:]
-                if joint_mode:
+                if benchmark != "robolab":
+                    obs = request["observation"]
+                    states = [obs[k] for k in ("left", "right")] if benchmark == "robodojo" else [obs]
+                    for state, row in zip(states, np.split(final, len(states))):
+                        state["gripper"] = float(row[-1])
+                        if action_format.startswith("joint_"):
+                            state["joint_positions"] = row[:-1]
+                        else:
+                            state.update(position=row[:3], quaternion=row[3:7])
+                elif joint_mode:
                     request["observation"].update(joint_positions=final[:7], gripper=float(final[7]))
                     position, quaternion = droid_forward_kinematics(final[:7])
                     request["observation"].update(position=np.asarray(position), quaternion=np.asarray(quaternion))

@@ -20,3 +20,11 @@
 	path = third_party/Fast-RUA
 	url = https://github.com/DravenALG/Fast-RUA.git
 	branch = main
+[submodule "third_party/RoboDojo"]
+	path = third_party/RoboDojo
+	url = https://github.com/DravenALG/RoboDojo.git
+	branch = main
+[submodule "third_party/LIBERO-PRO"]
+	path = third_party/LIBERO-PRO
+	url = https://github.com/DravenALG/LIBERO-PRO.git
+	branch = master

@@ -1,4 +1,4 @@
-Move toward an absolute final Robotiq base_link pose in the robot-root frame:
+Move toward an absolute final {{CONTROL_POINT}} pose in the robot-root frame:
 `position` is xyz meters and `quaternion` is wxyz. The harness computes the
 number of interpolation frames from the measured pose, the control period, and
 the configured limits ({{EEF_DESTINATION_TRANSLATION_SPEED}} m/s translation and

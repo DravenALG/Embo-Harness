@@ -28,7 +28,7 @@ def validate_include_eef_frame(value: bool, *, path: Path | None, benchmark: str
         raise ValueError("include_eef_frame must be a boolean")
     if value:
         real_world = Path(__file__).with_name("system_real_world.md")
-        if benchmark != "robolab" or (path is not None and Path(path).resolve() == real_world.resolve()):
+        if (path is not None and Path(path).resolve() == real_world.resolve()):
             raise ValueError("include_eef_frame requires the RoboLab Robotiq base_link frame")
     return value
 
@@ -155,13 +155,29 @@ def _load_prompt_parts(path: Path, *, enable_vla: bool = False, vla_as_reference
     description = _read_prompt(
         f"format_{action_format}_direct.md" if direct_action_chunk else f"format_{action_format}.md"
     )
+    dual_arm = benchmark == "robodojo"
+    point = {"robolab": "Robotiq base_link (mount flange)", "robodojo": "finger-pad center"}.get(
+        benchmark, "Panda grip site")
+    description = (description.replace("{{CONTROL_POINT}}", point)
+                   .replace("{{JOINT_COUNT}}", "six" if dual_arm else "seven")
+                   .replace("{{JOINT_ORDER}}", "X5 joints 1 through 6" if dual_arm else "panda_joint1 through panda_joint7"))
+    if dual_arm:
+        if description.startswith("moves"):
+            description = "The arm " + description
+        description = f"Each arm object contains {parameters}. " + description
+        description = description.replace("robot_state.joint_positions", "the arm’s measured joint_positions")
+        parameters = "left, right"
+        action_prompt = "Every action contains left and right objects, each with its own gripper.\n" + action_prompt
     action_prompt = action_prompt.replace("{{ACTION_PARAMETERS}}", parameters)
     action_prompt = action_prompt.replace("{{ACTION_DESCRIPTION}}", description)
     action_prompt = action_prompt.replace("{{ACTION_CHUNK_SIZE}}", str(action_chunk_size))
     action_prompt = action_prompt.replace("{{EEF_DESTINATION_TRANSLATION_SPEED}}", f"{eef_destination_translation_speed:g}")
     action_prompt = action_prompt.replace("{{EEF_DESTINATION_ROTATION_SPEED}}", f"{eef_destination_rotation_speed:g}")
     if enable_sam3:
-        action_prompt = _join(action_prompt, _read_prompt("sam3.md"))
+        sam = _read_prompt("sam3.md")
+        if benchmark != "robolab":
+            sam = sam.replace("wrist_image", "head_image" if dual_arm else "exterior_image")
+        action_prompt = _join(action_prompt, sam)
     system = system.replace(_ACTION_TOOLS_PLACEHOLDER, f"Action format: {action_format}.\n{action_prompt}")
     tool_files = ["vla_reference.md" if vla_as_reference else "vla.md"] if enable_vla else []
     tool_prompt = "\n".join(_read_prompt(name) for name in tool_files)
@@ -179,7 +195,16 @@ def _load_prompt_parts(path: Path, *, enable_vla: bool = False, vla_as_reference
     return _PromptParts(
         shared=system,
         async_guidance=_read_prompt("async_inference.md") if async_inference and include_async_prompt else "",
-        optional_rules=_join(_read_prompt("eef_frame.md") if include_eef_frame else "",
+        optional_rules=_join(_frame_description(benchmark) if include_eef_frame else "",
                              _read_prompt(note_file) if include_note else "",
                              _read_prompt("disable_ik.md") if disable_ik else ""),
     )
+
+def _frame_description(benchmark):
+    if benchmark == "robodojo":
+        return ("The gripper X axis is the pinch axis and -Z points out of the fingers. "
+                "The identity orientation points down. The frame is shared by both arms.")
+    if benchmark in ("libero", "libero_pro"):
+        return ("The Panda hand +Z points along the fingers and Y is the pinch axis. "
+                "Quaternion [0, 1, 0, 0] (wxyz) points down.")
+    return _read_prompt("eef_frame.md")

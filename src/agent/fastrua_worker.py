@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import socket
 import sys
+import time
 
 # This entry point uses Python -I, so explicitly import only the vendored runtime.
 # ruff: noqa: E402
@@ -15,6 +16,7 @@ sys.path.insert(0, str(RUA))
 
 from rua_harness.benches import wire
 from rua_harness.benches.robolab.session import RoboLabSession
+from rua_harness.benches.libero.session import LiberoSession
 from rua_harness.benches.session import SimServer
 from rua_harness.runtime.episode import Episode, Settings
 from rua_harness.runtime.llm import Gateway
@@ -55,6 +57,82 @@ class HarnessSession(RoboLabSession):
                           log=self.rec.event, client=client)
 
 
+class PandaSession(LiberoSession):
+    start_server = HarnessSession.start_server
+    _scene = HarnessSession._scene
+
+    def __init__(self, channel, config):
+        super().__init__(dict(task_name=config["task"], eval_seed=config["seed"]), python=sys.executable)
+        self.channel = channel
+        self.sam_timeout = config["sam_timeout"]
+
+    def conclude(self, timeout_s):
+        self.call("finalize")
+        return super().conclude(timeout_s)
+
+
+class DojoBridge:
+    """Translate the native synchronous X5 action/observation interface into simulator RPCs."""
+
+    def __init__(self, channel):
+        self.channel = channel
+        self.seconds = 0.
+        self.verdict = None
+        self.current = None
+
+    def request(self, op, **kwargs):
+        started = time.monotonic()
+        wire.send(self.channel, dict(op=op, args=kwargs))
+        reply = wire.recv(self.channel)
+        self.seconds += time.monotonic() - started
+        if not reply["ok"]:
+            raise RuntimeError(reply["error"])
+        status = reply["status"]
+        if status["over"] or op == "finalize":
+            self.verdict = dict(success=status["success"], step=status["step"], step_limit=status["horizon"])
+        if "obs" in reply:
+            self.current = status["step"], reply["obs"]
+        return self.current
+
+    def latest(self):
+        return self.current or self.request("open")
+
+    @property
+    def over(self):
+        return self.verdict is not None
+
+    def act(self, action):
+        if self.over:
+            from rua_harness.motion.driver import EpisodeOver
+            raise EpisodeOver("Episode ended")
+        return self.request("step", action=action)
+
+    def timing(self):
+        return dict(simulator_wait_s=self.seconds)
+
+
+def make_session(channel, config):
+    if config["benchmark"] == "robolab":
+        return HarnessSession(channel, config)
+    if config["benchmark"] != "robodojo":
+        return PandaSession(channel, config)
+
+    from rua_harness.xpl.session import RoboDojoSession
+    from rua_harness.vision.scene import Scene
+
+    class DojoSession(RoboDojoSession):
+        def conclude(self, timeout_s):
+            self.bridge.request("finalize")
+            return self.bridge.verdict
+
+        def _scene(self, settings):
+            client = Sam3Client(settings.sam3_url, timeout_s=config["sam_timeout"])
+            return Scene(settings.sam3_url, log=self.rec.event, client=client)
+
+    return DojoSession(DojoBridge(channel), dict(task_name=config["task"], eval_seed=config["seed"],
+                                                layout=config["layout"]))
+
+
 class LocalGateway(Gateway):
     def __init__(self, *args, channel, **kwargs):
         super().__init__(*args, **kwargs)
@@ -84,14 +162,14 @@ def main(channel):
                         reasoning_effort="", stream=False, sam3_url=config["sam_url"],
                         max_turns=config["max_turns"], budget_s=config["budget_s"],
                         request_timeout_s=config["timeout"], images_max=20, images_low=14)
-    session = HarnessSession(channel, config)
+    session = make_session(channel, config)
     episode = Episode(session, settings, Path(config["log_dir"]))
     episode.gateway_class = partial(LocalGateway, channel=channel)
     episode.worker_prefix = worker_prefix(episode.rec.workspace)
     episode.run()
     result = json.loads((episode.rec.dir / "result.json").read_text())
     wire.send(channel, dict(event="finished", directory=str(episode.rec.dir), end=result["end"],
-                            valid=result["infrastructure_valid"], errors=result["errors"],
+                            valid=result.get("infrastructure_valid", result["step"] is not None), errors=result["errors"],
                             cells=result["cells"], turns=result["turns"], step=result["step"]))
 
 

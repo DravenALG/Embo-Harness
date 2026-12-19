@@ -1,4 +1,4 @@
-moves the Robotiq base_link (mount flange) by a total
+moves the {{CONTROL_POINT}} by a total
   delta_position [dx, dy, dz] in meters and delta_rotation [rx, ry, rz] in radians.
   Both are expressed in the robot-root frame, not the gripper's local frame.
   delta_rotation is an axis-angle rotation vector: its direction is the axis

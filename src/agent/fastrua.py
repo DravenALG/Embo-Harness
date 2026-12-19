@@ -1,4 +1,4 @@
-"""Fast-RUA policy for RoboLab. Protocol v5 carries one simulator RPC per exchange."""
+"""Fast-RUA policy. Protocol v5 carries one simulator RPC per exchange."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 
+from src.agent.embodiment import BENCHMARKS
 from src.agent.errors import PolicyValidationError
 from src.agent.executor import positive_float, positive_int
 from src.agent.sam3 import SAM3Config
@@ -31,12 +32,16 @@ class FastRuaConfig:
     max_turns: int
     budget_s: float
     timeout: float
+    benchmark: str = "robolab"
 
 
 def validate_fastrua_config(config, args):
     if not (RUA / "src/rua_harness/runtime/episode.py").is_file():
         raise FileNotFoundError("Initialize Fast-RUA with git submodule update --init third_party/Fast-RUA")
-    fixed = dict(benchmark="robolab", action_format=ACTION_FORMAT, reasoning_effort="none",
+    benchmark = args.benchmark or config.get("benchmark", "robolab")
+    if benchmark not in BENCHMARKS:
+        raise ValueError("Unknown Fast-RUA benchmark")
+    fixed = dict(action_format=ACTION_FORMAT, reasoning_effort="none",
                  views="dual", image_size=640, depth=True, include_camera_pose=True,
                  async_inference=False, include_eef_frame=False, include_note=False, plan=False, multiact=False,
                  direct_action_chunk=False, adaptive_action_chunk=False, disable_ik=False,
@@ -67,7 +72,7 @@ def validate_fastrua_config(config, args):
         raise ValueError("VLM, SAM3 and harness must use different ports")
     timeout = args.timeout if args.timeout is not None else config.get("timeout", 900)
     return FastRuaConfig(vlm, sam, positive_int(config.get("max_turns", 60), "max_turns"),
-                         positive_float(config.get("budget_s", 1800), "budget_s"), positive_float(timeout, "timeout"))
+                         positive_float(config.get("budget_s", 1800), "budget_s"), positive_float(timeout, "timeout"), benchmark)
 
 
 class FastRuaClient:
@@ -87,6 +92,13 @@ class FastRuaClient:
 
         self.wire = wire
         self.config = config
+        self.operations = OPERATIONS
+        if config.benchmark != "robolab":
+            self.metadata = dict(self.metadata, benchmark=config.benchmark)
+            self.operations = (*OPERATIONS, "reach", "push_arc")
+            if config.benchmark == "robodojo":
+                self.metadata.update(views="triple")
+                self.operations = ("open", "step", "finalize")
         self.sam_url = sam_url
         self.log_path = Path(log_path).resolve()
         self.stats_path = self.log_path.with_suffix(".episodes.jsonl")
@@ -128,7 +140,7 @@ class FastRuaClient:
             if not isinstance(req.get(name), str) or not req[name].strip():
                 raise PolicyValidationError(f"Invalid {name}")
         if type(req.get("seed")) is not int:
-            raise PolicyValidationError("Invalid RoboLab seed")
+            raise PolicyValidationError("Invalid episode seed")
         self.max_steps = positive_int(req["max_steps"], "max_steps")
         dt = positive_float(req["control_dt"], "control_dt")
         self.episode_id = req["episode_id"]
@@ -154,7 +166,8 @@ class FastRuaClient:
                 stderr=log, stdout=log, start_new_session=True)
         if self.disconnected.is_set():
             raise ConnectionError("Fast-RUA disconnected at startup")
-        self.wire.send(self.channel, dict(task=req["task"], seed=req["seed"], log_dir=str(folder),
+        self.wire.send(self.channel, dict(benchmark=self.config.benchmark, task=req["task"], seed=req["seed"],
+                                          layout=req.get("layout"), log_dir=str(folder),
                                           base_url=self.config.vlm.base_url, sam_url=self.sam_url,
                                           max_turns=self.config.max_turns, budget_s=self.config.budget_s,
                                           timeout=self.config.timeout, sam_timeout=self.config.sam3.timeout))
@@ -190,6 +203,8 @@ class FastRuaClient:
                            confirmed_control_step=self.step, disconnected=self.disconnected.is_set())
 
     def _log(self, **record):
+        if self.config.benchmark != "robolab":
+            record["benchmark"] = self.config.benchmark
         with self.log_path.open("a") as stream:
             stream.write(json.dumps(dict(episode_id=self.episode_id, control_step=self.step,
                                          backend=self.backend, model=self.model, **record)) + "\n")
@@ -209,7 +224,7 @@ class FastRuaClient:
             self.pending = "end_episode"
             self.result_dir = Path(event["directory"])
             return dict(type="finished", end=event["end"], turns=self.turns, cells=event["cells"])
-        if (self.pending == "finalize" or event.get("op") not in OPERATIONS
+        if (self.pending == "finalize" or event.get("op") not in self.operations
                 or (event["op"] == "open") != (self.seq == 0)):
             raise RuntimeError("Unexpected Fast-RUA simulator operation")
         self.pending = event["op"]
@@ -237,7 +252,7 @@ class FastRuaClient:
                 self._record(record, started, time.monotonic())
                 self.close()
                 return {"type": "ended", "episode_id": self.episode_id}
-            elif kind == "result" and self.pending in OPERATIONS:
+            elif kind == "result" and self.pending in self.operations:
                 step, reply = request["control_step"], request["reply"]
                 if (not self.step <= step <= self.max_steps
                         or (self.pending in ("open", "observe", "state", "finalize") and step != self.step)
@@ -266,23 +281,42 @@ def smoke_test(client):
     """Exercise the real chat template and sandbox against a stationary synthetic camera rig."""
     import numpy as np
 
+    benchmark = client.config.benchmark
     episode = "smoke"
     instruction = ("Inspect the scene without moving. In one Python tool call, print robot.state() "
                    "and robot.find('over_shoulder', 'red block').")
-    request = dict(type="begin_episode", episode_id=episode, task="SmokeTask", seed=0,
+    camera_name = {"robodojo": "head", "robolab": "over_shoulder"}.get(benchmark, "agentview")
+    instruction = instruction.replace("over_shoulder", camera_name)
+    task = {"libero": "libero_spatial_t0", "libero_pro": "libero_spatial_lan_t0",
+            "robodojo": "stack_blocks"}.get(benchmark, "SmokeTask")
+    request = dict(type="begin_episode", episode_id=episode, task=task, seed=0, layout=0,
                    seq=0, control_step=0, control_dt=1 / 15, max_steps=1, instruction=instruction)
     status = dict(step=0, horizon=1, over=False, success=False, infrastructure_valid=True)
     camera = dict(width=640, height=360, focal=250., pose=np.eye(4),
                   k=np.array([[250., 0., 319.5], [0., 250., 179.5], [0., 0., 1.]]))
     image = np.full((360, 640, 3), 150, np.uint8)
     image[150:210, 285:345] = (225, 25, 25)
-    cams = ("over_shoulder", "wrist")
+    cams = (camera_name, "wrist")
     obs = dict(images=dict.fromkeys(cams, image), cameras=dict.fromkeys(cams, camera),
                depth=dict.fromkeys(cams, np.ones((360, 640), np.float32)), step=0)
     start = dict(tcp=np.eye(4), width=.085)
     results = dict(open=dict(facts=dict(instruction=instruction, robot="DROID", step_s=1 / 15), start=start),
                    observe=dict(obs=obs), state=dict(proprio=start, grip_goal=1., level=-1.),
                    finalize=dict(native_result=None))
+    if benchmark in ("libero", "libero_pro"):
+        request["control_dt"] = 1 / 20
+        results["open"].update(facts=dict(instruction=instruction, horizon=1, robot="Panda", step_s=1 / 20),
+                               level=-1.)
+        start.update(width=.08, joints=np.zeros(7))
+        obs.update(proprio=start, robot=dict.fromkeys(cams, np.zeros(image.shape[:2], bool)))
+    elif benchmark == "robodojo":
+        request["control_dt"] = 1 / 25
+        info = dict(task_name=task, step=0, step_limit=1, layout=0, eval_seed=0, pictures_behind=0)
+        head = dict(color=image, depth=np.ones(image.shape[:2], np.float32),
+                    intrinsic_matrix=camera["k"], extrinsic_matrix=camera["pose"])
+        vision = dict(cam_head=head, cam_left_wrist=dict(color=image), cam_right_wrist=dict(color=image))
+        results["open"] = dict(obs=dict(state={}, vision=vision, instruction=instruction,
+                                        additional_info=dict(rua_harness=info)))
     while True:
         response = client.infer(request)
         if response["type"] == "finished":

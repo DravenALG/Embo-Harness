@@ -14,13 +14,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "third_party/RoboLab"))
 
-from policies.harness_policy.resume import inspect_output  # noqa: E402
-from policies.harness_policy.batch_resume import read_batch, validate_gpus  # noqa: E402
+from src.evaluation.sim.plan import report  # noqa: E402
 from scripts.read_harness_results import validate_summary_schema, valid_seconds  # noqa: E402
 
 
 class BatchReporter:
     def __init__(self, run_dir: Path, gpus: list[int], runs: int, emit=print):
+        from policies.harness_policy.batch_resume import read_batch, validate_gpus
+
         if type(runs) is not int or runs < 1:
             raise ValueError("runs must be a positive integer")
         self.root = run_dir
@@ -60,6 +61,7 @@ class BatchReporter:
                               ("episode_results.jsonl", "episode_results.json"))
                 cached = self._ledger_cache.get(output)
                 if cached is None or stamp != cached[0]:
+                    from policies.harness_policy.resume import inspect_output
                     progress = inspect_output(output)
                     worker.validate(progress, self.runs)
                     cached = stamp, progress.records
@@ -179,13 +181,15 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--gpus", help="Required for legacy RoboLab batches")
-    parser.add_argument("--benchmark", choices=("robolab",), default="robolab")
+    parser.add_argument("--benchmark", choices=("robolab", "libero", "libero_pro", "robodojo"))
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--watch", action="store_true", help="Refresh every second until stopped.")
     parser.add_argument("--log", action="store_true", help="Append output to RUN_DIR/progress.log.")
     parser.add_argument("--ready-file", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if not args.gpus:
+    manifest_file = args.run_dir / "manifest.json"
+    simulator = args.benchmark not in ("robolab", None) or (not args.benchmark and manifest_file.is_file())
+    if not simulator and not args.gpus:
         parser.error("--gpus is required for RoboLab batches")
     stopped = False
 
@@ -204,6 +208,24 @@ def main(argv=None) -> int:
                 log.write(line + "\n")
                 log.flush()
             print(line, flush=True)
+
+        if simulator:
+            manifest = json.loads(manifest_file.read_text())
+            if args.benchmark and args.benchmark != manifest.get("benchmark"):
+                parser.error("Benchmark does not match the run manifest")
+            if not isinstance(manifest.get("jobs"), list):
+                parser.error("Expected a simulator run manifest")
+            if args.log:
+                log = (args.run_dir / "progress.log").open("a", encoding="utf-8")
+            previous = None
+            while True:
+                summary = report(args.run_dir, manifest)
+                if summary != previous:
+                    emit(json.dumps({key: value for key, value in summary.items() if key != "tasks"}))
+                    previous = summary
+                if not args.watch or stopped or summary["completed"] == summary["planned"]:
+                    return 0
+                time.sleep(1)
 
         reporter = BatchReporter(args.run_dir, [int(g) for g in args.gpus.split(",")], args.runs, emit)
         if args.log:

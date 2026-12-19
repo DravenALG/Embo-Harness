@@ -5,6 +5,8 @@
 
 ## 📰 News
 
+🤖 **December 19, 2026** · GPT, Claude, Gemini, Qwen, PEAR, and Fast-RUA now support [LIBERO, LIBERO-PRO, and RoboDojo](#libero-libero-pro-and-robodojo). PEAR and Fast-RUA each completed one task successfully on all three benchmarks.
+
 🚀 **December 2026** · Embo-Harness now supports **richer visual perception**, **multiple VLAs for action proposals**, and **more harness backends**. You can also evaluate open-source Robot-Use Agents (RUAs) like [PEAR](#pear) and [Fast-RUA](#fast-rua) on RoboLab. 📦 The `ori` branch preserves the [original paper release](https://github.com/DravenALG/Embo-Harness/tree/ori).
 
 ## Overview
@@ -83,6 +85,28 @@ uv python install 3.11
 ### Optional backends and tools
 
 Install only the components you plan to use. Run the commands in each section from the repository root.
+
+<details>
+<summary><strong>LIBERO, LIBERO-PRO, and RoboDojo simulators</strong></summary>
+
+Run the launcher from the `embo` environment. By default it looks for `libero/bin/python` or `dojo/bin/python` under `outputs/else/embo-harness/bench_setup/`. Set `EMBO_BENCH_DATA` to a writable directory for downloaded assets (the shared-node default is `/data/NTU_slab/draven/data`). On a new machine, also set `HF_HOME` to your Hugging Face cache.
+
+**LIBERO and LIBERO-PRO** share the pinned LIBERO-PRO checkout and a Python 3.10 MuJoCo environment. The setup script installs the simulator and verifies the PRO task definitions and initial states. Use `libero` for the base suites alone. To reuse an existing environment, set `LIBERO_PYTHON` to its interpreter.
+
+```bash
+bash scripts/prepare_benchmarks.sh libero_pro
+```
+
+**RoboDojo** requires an RTX-capable GPU with headless Vulkan and the fork's Python 3.11 / Isaac Sim 5.1 environment. The preparation script initializes the pinned XPolicyLab, IsaacLab, and cuRobo submodules and downloads about 41 GB of assets. Complete Isaac Sim's license setup before unattended runs. [RoboDojo environment dependencies](https://github.com/DravenALG/RoboDojo/blob/d419d611ff7c5541be986c43e63420fa70e792c8/Dockerfile)
+
+```bash
+bash scripts/prepare_benchmarks.sh robodojo
+# Point the launcher at your installed RoboDojo environment.
+export ROBODOJO_PYTHON="$(conda run -n RoboDojo python -c 'import sys; print(sys.executable)')"
+uv pip install --python "$ROBODOJO_PYTHON" 'websockets>=15' msgpack
+```
+
+</details>
 
 <details>
 <summary><strong>Claude Code, Gemini via Antigravity CLI, and Qwen Code</strong></summary>
@@ -237,11 +261,15 @@ The settings below refer to [robolab.yaml](config/harness/robolab.yaml) unless a
 | | VLA policies | π0.5 (`pi`, 15 frames) or Flux-Action (`flux-action`, 32 frames) | `vla.enabled`, `vla.policy`, `vla.checkpoint` |
 | | VLA refinement | Delegate motion to the policy or edit its proposal before calling `refine_act` | `vla_as_reference` |
 | | Segmentation | Use SAM3 to locate objects in an RGB view by text description | `sam3.enabled`, `sam3.checkpoint` |
-| 🤖 **RUAs** | [PEAR](#pear) | Dual RGB views and closed-loop relative motions | [pear.yaml](config/harness/pear.yaml) |
-| | [Fast-RUA](#fast-rua) | Calibrated dual RGB-D views, Python tools, and SAM3 | [fastrua.yaml](config/harness/fastrua.yaml) |
+| 🤖 **RUAs** | [PEAR](#pear) | Multi-view RGB and closed-loop relative motions | [pear.yaml](config/harness/pear.yaml) |
+| | [Fast-RUA](#fast-rua) | Calibrated multi-view RGB-D, Python tools, and SAM3 | [fastrua.yaml](config/harness/fastrua.yaml) |
 | 🌍 **Deployment** | RoboLab | Run a single simulated task or a multi-GPU batch | [robolab.yaml](config/harness/robolab.yaml) |
+| | LIBERO | Single-arm Panda on `libero_spatial`, `libero_object`, `libero_goal`, and `libero_10`. The official full set has 2,000 episodes. Select `libero_90` separately. | `--benchmark libero`, `--suite`, `--task` |
+| | LIBERO-PRO | The same four base suites with `lan` (default), `object`, `swap`, and `task` perturbations. The official full set has 8,000 episodes. | `--benchmark libero_pro`, `--perturbation` |
+| | RoboDojo | Two X5 arms with synchronized targets, a head camera, and two wrist cameras. The official full set has 6,300 episodes across 42 base tasks, 12 random variants, and three layout sets. | `--benchmark robodojo`, `--task`, `--seed` |
 | | Physical DROID robot | Connect to `robo_interface` for operator-scored trials | [real_world.yaml](config/harness/real_world.yaml) |
 | 📊 **Evaluation** | Smoke test | Request a model response with synthetic observations | [Server](scripts/serve_harness.py) · `--smoke-test` |
+| | Simulator evaluation | Check four feedback-control steps, run selected trials, or preview the full official schedule | [Simulator launcher](scripts/run_harness.py) · `--sim-smoke`, `--runs`, `--set full --official --dry-run` |
 | | Task sets and trials | Distribute the 20-task subset (`sub`) or all 120 tasks (`full`) across GPUs | [Batch launcher](scripts/main_harness_robolab.sh) · `--set`, `--runs`, `--gpus` |
 | | Batch management | Preview assignments or resume an interrupted batch | [Batch launcher](scripts/main_harness_robolab.sh) · `--dry-run`, `--resume` |
 | | Episode recovery | Retry interrupted episodes with a configurable delay | [Batch launcher](scripts/main_harness_robolab.sh) · `--episode-retries`, `--episode-retry-delay` |
@@ -313,6 +341,26 @@ batch=(bash scripts/main_harness_robolab.sh --config config/harness/robolab.yaml
 
 To continue an interrupted batch, keep the same `RUN_DIR`, model, and evaluation settings, then run `"${batch[@]}" --resume` in the same Bash session. Completed episodes are preserved.
 
+### LIBERO, LIBERO-PRO, and RoboDojo
+
+In a fresh `embo` shell, run the simulator launcher from the repository root. Select GPT, Claude, Gemini, or Qwen with `--model` (for cloud Qwen, use `--model qwen4-max --reasoning-effort high`). PEAR and Fast-RUA use their own model configs. These examples run the bowl-on-plate task in LIBERO and its language-perturbed PRO variant, and the object pickup task in RoboDojo.
+
+```bash
+# For Fast-RUA, change pear.yaml to fastrua.yaml and use --gpus 0,1,2,3.
+run=(python scripts/run_harness.py --config config/harness/pear.yaml --gpus 0,1,2,3,4,5,6,7 --seed 0 --runs 1)
+"${run[@]}" --benchmark libero --suite libero_goal --task 8
+"${run[@]}" --benchmark libero_pro --suite libero_goal --task 8 --perturbation lan
+"${run[@]}" --benchmark robodojo --task general_pickup
+
+# Check real observations and motion with a four-step feedback policy.
+python scripts/run_harness.py --benchmark libero --suite libero_spatial --task 0 --sim-smoke
+# Preview every official RoboDojo trial.
+python scripts/run_harness.py --benchmark robodojo --set full --official --dry-run
+```
+
+For LIBERO and LIBERO-PRO, `--suite` alone selects the whole suite. Task IDs and initial state indices (`--seed`) start at zero. For RoboDojo, `--seed` selects layout set 0, 1, or 2. The default is one trial per task. Use `--official` to run every initial state or layout for the selected tasks, or `--set full --official` for the complete benchmark. Leave `--seed` and `--runs` unset in official mode.
+
+Workers share the local model across the GPUs in `--gpus`. Set `vlm.tensor_parallel_size` to match your hardware. To share a running vLLM service across launches, pass `--shared-vlm` and use distinct harness ports and Fast-RUA SAM3 ports for concurrent runs.
 
 ### The Insights
 
@@ -335,11 +383,11 @@ Add `--moving` to move the gripper toward the predicted target and estimate its 
 
 ## 🤖 Open-Source Robot-Use Agents
 
-PEAR and Fast-RUA run on RoboLab with their own observation and action formats. Both use [local vLLM](#optional-backends-and-tools) directly and can run without Qwen Code. Each smoke test requests one model reply using synthetic observations. Use the batch commands to measure task success in simulation.
+PEAR and Fast-RUA use their native observation and action formats on RoboLab, LIBERO, LIBERO-PRO, and RoboDojo. Both use [local vLLM](#optional-backends-and-tools) directly and can run without Qwen Code. Each smoke test requests one model reply using synthetic observations. Use the batch commands to measure task success in simulation.
 
 ### PEAR
 
-[PEAR](https://mit-han-lab.github.io/pear-blog/) uses two RGB views and predicts relative motions in a closed control loop. [pear.yaml](config/harness/pear.yaml) selects the [Qwen3.8-27B-PEAR checkpoint](https://huggingface.co/mit-han-lab/Qwen3.8-27B-PEAR) and uses eight GPUs for inference by default.
+[PEAR](https://mit-han-lab.github.io/pear-blog/) predicts relative motions from RGB views in a closed control loop. It uses an exterior and wrist view on RoboLab and the LIBERO suites, and a head view plus both wrists on RoboDojo. [pear.yaml](config/harness/pear.yaml) selects the [Qwen3.8-27B-PEAR checkpoint](https://huggingface.co/mit-han-lab/Qwen3.8-27B-PEAR) and uses eight GPUs for inference by default.
 
 
 Initialize PEAR and check the model response.
@@ -359,7 +407,7 @@ RUN_DIR=outputs/main_experiments/embo-harness/pear_dual_640_sub_3runs \
 
 ### Fast-RUA
 
-[Fast-RUA](https://roboterax.github.io/Fast-RUA/) uses calibrated RGB-D observations from two cameras and calls Python tools, including SAM3 segmentation. [fastrua.yaml](config/harness/fastrua.yaml) selects the [Fast-RUA-27B-RL checkpoint](https://huggingface.co/Haodong082399/Fast-RUA-27B-RL) and uses four GPUs for inference by default.
+[Fast-RUA](https://roboterax.github.io/Fast-RUA/) uses calibrated RGB-D observations and calls Python tools, including SAM3 segmentation. [fastrua.yaml](config/harness/fastrua.yaml) selects the [Fast-RUA-27B-RL checkpoint](https://huggingface.co/Haodong082399/Fast-RUA-27B-RL) and uses four GPUs for inference by default.
 
 Install [SAM3](#optional-backends-and-tools) and `bubblewrap` first. Fast-RUA runs its Python tools in an isolated process using `third_party/RoboLab/.venv/bin/python`.
 
@@ -380,7 +428,9 @@ RUN_DIR=outputs/main_experiments/embo-harness/fastrua_27b_rl_dual_640 \
 
 ## 📖 Reporting
 
-Use the run directory, GPU IDs, and trial count from your batch. The first command reports progress, success rate, and mean costs across completed episodes. The second shows individual episode statistics.
+For LIBERO, LIBERO-PRO, and RoboDojo, the launcher prints the run directory under `outputs/main_experiments/embo-harness/` (or `outputs/test_experiments/embo-harness/` for `--sim-smoke`). Each run contains the trial list in `manifest.json`, individual results in `episodes/`, and worker logs in `workers/`. Scored runs report success rate and mean native score (0–1) in `summary.json`. Use `python scripts/report_harness_batch.py --run-dir PATH --watch` for progress. Repeat the original launch command with `--resume --run-dir PATH` to run only unfinished episodes.
+
+For RoboLab, use the run directory, GPU IDs, and trial count from your batch. The first command reports progress, success rate, and mean costs across completed episodes. The second shows individual episode statistics.
 
 ```bash
 RUN_DIR="$PWD/outputs/main_experiments/embo-harness/gpt_dual_640_sub_3runs"

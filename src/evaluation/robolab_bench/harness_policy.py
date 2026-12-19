@@ -59,7 +59,7 @@ class HarnessPolicy:
         self.vla_enabled = getattr(backend, "vla", None) is not None
         vla_policy = getattr(backend, "vla_policy", "pi")
         self.vla_horizon = VLA_POLICIES[vla_policy].horizon
-        self.hybrid = self.vla_enabled or self.action_format.startswith("joint_")
+        self.hybrid = self.benchmark == "robolab" and (self.vla_enabled or self.action_format.startswith("joint_"))
         self.metadata = {
             "policy": "harness", "protocol_version": PROTOCOL_VERSION,
             "model": backend.model,
@@ -75,8 +75,13 @@ class HarnessPolicy:
             "include_camera_pose": validate_include_camera_pose(getattr(backend, "include_camera_pose", False)),
             "supports_batch_inference": False,
         }
+        if self.benchmark != "robolab":
+            self.metadata.update(benchmark=self.benchmark, action_dim=self._frame_width,
+                                 action_representation="joint_gripper" if self.action_format.startswith("joint_")
+                                 else "base_xyz_quat_wxyz_gripper")
         if self.pear:
-            self.metadata.update(protocol_version=4, action_representation="pear_delta", action_dim=7)
+            self.metadata.update(protocol_version=4, action_representation="pear_delta",
+                                 action_dim=14 if self.benchmark == "robodojo" else 7)
         if self.action_format == "eef_destination":
             self.metadata.update(
                 eef_destination_translation_speed=getattr(backend, "eef_destination_translation_speed", DEFAULT_EEF_DESTINATION_TRANSLATION_SPEED),
@@ -117,6 +122,8 @@ class HarnessPolicy:
         record = {key: request.get(key) for key in (
             "type", "episode_id", "decision_step", "control_step", "instruction", "reason")}
         record.update({key: self.metadata[key] for key in ("model", "backend", "reasoning_effort", "auth", "action_format")})
+        if "benchmark" in self.metadata:
+            record["benchmark"] = self.benchmark
         called_backend = False
         confirmed_control_step = None
         try:

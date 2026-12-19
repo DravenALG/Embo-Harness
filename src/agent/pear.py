@@ -1,14 +1,16 @@
-"""PEAR's native RoboLab conversation over a local vLLM Chat Completions stream."""
+"""PEAR's native benchmark conversations over a local vLLM Chat Completions stream."""
 
 from __future__ import annotations
 
 from contextlib import suppress
 from http.client import HTTPConnection, HTTPException
 import json
+from importlib import import_module
 import socket
 import threading
 import time
 
+from src.agent.embodiment import BENCHMARKS
 from src.agent.client import image_data_url, validate_codex_stream_idle_timeout
 from src.agent.errors import PolicyProtocolError, PolicyValidationError, validate_policy_output
 from src.agent.executor import positive_float
@@ -23,8 +25,10 @@ def validate_pear_config(config, args):
     """Validate the effective settings, including batch and single-run overrides."""
     if not (PEAR / "agent_loop/protocol.py").is_file():
         raise FileNotFoundError("Initialize PEAR with git submodule update --init third_party/pear")
+    if (args.benchmark or config.get("benchmark", "robolab")) not in BENCHMARKS:
+        raise ValueError("Unknown PEAR benchmark")
     fixed = {
-        "benchmark": "robolab", "action_format": ACTION_FORMAT, "reasoning_effort": "xhigh",
+        "action_format": ACTION_FORMAT, "reasoning_effort": "xhigh",
         "image_size": 640, "views": "dual", "depth": False, "include_camera_pose": False,
         "include_eef_frame": False, "include_note": False, "plan": False, "multiact": False, "async_inference": False,
         "disable_ik": False, "direct_action_chunk": False, "adaptive_action_chunk": False,
@@ -66,10 +70,19 @@ class PearClient:
     action_format = ACTION_FORMAT
     views = "dual"
 
-    def __init__(self, *, vlm_config: VLMConfig, timeout=5400, idle_timeout=600):
+    def __init__(self, *, vlm_config: VLMConfig, benchmark="robolab", timeout=5400, idle_timeout=600):
         # Only this backend requires the optional submodule. No Ray, verl or Isaac imports.
         from third_party.pear.pear.agent_loop.protocol import JsonBlockProtocol
-        from third_party.pear.pear.envs.robolab.controller import MotionController
+        if benchmark not in BENCHMARKS:
+            raise ValueError("Unknown PEAR benchmark")
+        self.benchmark = benchmark
+        MotionController = import_module(f"third_party.pear.pear.envs.{benchmark}.controller").MotionController
+        self.cameras, self.image_shape = {
+            "robolab": (("over_shoulder", "wrist"), (360, 640, 3)),
+            "robodojo": (("head", "left_wrist", "right_wrist"), (480, 640, 3)),
+        }.get(benchmark, (("agentview", "wrist"), (512, 512, 3)))
+        if benchmark == "robodojo":
+            self.views = "triple"
 
         self.protocol = JsonBlockProtocol
         self.schema = MotionController.SCHEMA
@@ -94,7 +107,7 @@ class PearClient:
         self.stderr_path.touch()
         prompt = self.protocol.system_prompt(
             (PEAR / "envs/system_prompt.md").read_text(),
-            (PEAR / "envs/robolab/environment_prompt.md").read_text().strip(), instruction,
+            (PEAR / "envs" / self.benchmark / "environment_prompt.md").read_text().strip(), instruction,
         )
         (log_dir / "prompt.md").write_text(prompt)
         self._messages = [{"role": "system", "content": prompt}]
@@ -189,10 +202,10 @@ class PearClient:
         state = observation["state"]
         validate_policy_output(self.protocol.check_action, state, self.schema)
         content = [{"type": "text", "text": self.protocol.turn_text(state, self.protocol.REMINDER)}]
-        for name in ("over_shoulder", "wrist"):
+        for name in self.cameras:
             image = observation[name]
-            if image.shape != (360, 640, 3):
-                raise PolicyValidationError(f"Expected a 640x360 RGB frame for {name}")
+            if image.shape != self.image_shape:
+                raise PolicyValidationError(f"Expected a {self.image_shape} RGB frame for {name}")
             content.extend([{"type": "text", "text": f"[{name}]"},
                             {"type": "image_url", "image_url": {"url": image_data_url(image, 640)}}])
         self._messages.append({"role": "user", "content": content})

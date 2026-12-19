@@ -269,6 +269,18 @@ def prepare_eef_destination_actions(observation: dict, target: dict, *, control_
     translation_speed = positive_float(translation_speed, "eef_destination_translation_speed")
     rotation_speed = positive_float(rotation_speed, "eef_destination_rotation_speed")
     target = validate_fixed_target(target, action_format="eef_destination", action_chunk_size=action_chunk_size)
+    horizon = destination_steps(observation, target, control_dt, translation_speed, rotation_speed)
+    resolved = {**target, "steps": horizon}
+    limit = min(action_chunk_size, horizon)
+    if remaining_steps is not None:
+        positive_int(remaining_steps, "remaining_steps")
+        limit = min(limit, remaining_steps)
+    if limit < 1:
+        raise ValueError("eef_destination has no remaining execution steps")
+    return resolved, interpolate_actions(observation["position"], observation["quaternion"], resolved, limit=limit)
+
+
+def destination_steps(observation, target, control_dt, translation_speed, rotation_speed):
     current_position = finite_vector(observation["position"], 3, "current position")
     current_quaternion = unit_quaternion(observation["quaternion"])
     target_position = np.asarray(target["position"], dtype=np.float64)
@@ -279,19 +291,10 @@ def prepare_eef_destination_actions(observation: dict, target: dict, *, control_
     end_rotation = Rotation.from_quat(target_quaternion[[1, 2, 3, 0]])
     rotation_angle = (end_rotation * start_rotation.inv()).magnitude()
     rotation_steps = int(np.ceil(rotation_angle / (rotation_speed * control_dt)))
-    horizon = max(1, translation_steps, rotation_steps)
-    resolved = {**target, "steps": horizon}
-    full = interpolate_actions(current_position, current_quaternion, resolved)
-    limit = min(action_chunk_size, horizon)
-    if remaining_steps is not None:
-        positive_int(remaining_steps, "remaining_steps")
-        limit = min(limit, remaining_steps)
-    if limit < 1:
-        raise ValueError("eef_destination has no remaining execution steps")
-    return resolved, full[:limit]
+    return max(1, translation_steps, rotation_steps)
 
 
-def interpolate_actions(position, quaternion, target: dict) -> np.ndarray:
+def interpolate_actions(position, quaternion, target: dict, *, limit=None) -> np.ndarray:
     """Return H x 8 actions: xyz, quaternion wxyz, binary gripper.
 
     The first action advances 1/H toward the target; the final action is the
@@ -301,12 +304,12 @@ def interpolate_actions(position, quaternion, target: dict) -> np.ndarray:
     start_quaternion = unit_quaternion(quaternion)
     target = validate_target(target)
     horizon = target["steps"]
-    fractions = np.arange(1, horizon + 1, dtype=np.float64) / horizon
+    fractions = np.arange(1, (horizon if limit is None else min(limit, horizon)) + 1, dtype=np.float64) / horizon
     positions = start_position + fractions[:, None] * (np.asarray(target["position"]) - start_position)
     # SciPy expects xyzw; RoboLab and the model use wxyz.
     rotations = Rotation.from_quat(np.array([start_quaternion, target["quaternion"]])[:, [1, 2, 3, 0]])
     quaternions = Slerp([0.0, 1.0], rotations)(fractions).as_quat()[:, [3, 0, 1, 2]]
-    actions = np.column_stack([positions, quaternions, np.full(horizon, target["gripper"])])
+    actions = np.column_stack([positions, quaternions, np.full(len(fractions), target["gripper"])])
     actions = actions.astype(np.float32)
     if not np.isfinite(actions).all():
         raise ValueError("Interpolated actions must be finite float32 values")

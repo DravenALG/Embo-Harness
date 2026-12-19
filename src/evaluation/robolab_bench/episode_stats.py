@@ -88,6 +88,8 @@ class EpisodeStats:
             "executed_vla_steps": 0, "vla_delegation_ratio": 0.0,
             "tokens": dict.fromkeys(TOKEN_FIELDS), "usage_complete": True,
         }
+        if "benchmark" in metadata:
+            self.data["benchmark"] = metadata["benchmark"]
 
     def request(self, *, record: dict, started: float, finished: float, called_backend: bool,
                 confirmed_control_step: int | None, disconnected: bool) -> None:
